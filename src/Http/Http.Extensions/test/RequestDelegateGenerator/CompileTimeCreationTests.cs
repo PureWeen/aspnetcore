@@ -35,6 +35,40 @@ app.MapGet("/hello", (HttpContext context) => Task.CompletedTask);
     }
 
     [Fact]
+    public async Task MapGet_HandlerWithoutParameters_GeneratesStaticEndpoint()
+    {
+        var (generatorRunResult, compilation) = await RunGeneratorAsync("""
+Func<string> handler = () => "Hello world!";
+app.MapGet("/hello", handler);
+""");
+        var results = Assert.IsType<GeneratorRunResult>(generatorRunResult);
+        Assert.Single(GetStaticEndpoints(results, GeneratorSteps.EndpointModelStep));
+        Assert.DoesNotContain(results.Diagnostics, diagnostic => diagnostic.Id == DiagnosticDescriptors.UnableToResolveMethod.Id);
+
+        var endpoint = GetEndpointFromCompilation(compilation);
+
+        var httpContext = CreateHttpContext();
+        await endpoint.RequestDelegate(httpContext);
+        await VerifyResponseBodyAsync(httpContext, "Hello world!");
+    }
+
+    [Fact]
+    public async Task MapGet_HandlerReturnedFromMethod_ShouldNotGenerateStaticEndpoint()
+    {
+        var (generatorRunResult, compilation) = await RunGeneratorAsync("""
+static Func<string, string> GetHandler() => id => $"Hello, {id}!";
+app.MapGet("/hello/{id}", GetHandler());
+""");
+
+        // From the "GetHandler()" invocation operation, we cannot determine the parameter name "id" at compile-time.
+        // So we fallback to RequestDelegateFactory. The generator emits an UnableToResolveMethod diagnostic.
+        var results = Assert.IsType<GeneratorRunResult>(generatorRunResult);
+
+        var endpoint = Assert.Single(GetStaticEndpoints(results, GeneratorSteps.EndpointModelStep));
+        Assert.Contains(endpoint.Diagnostics, d => d.Id == DiagnosticDescriptors.UnableToResolveMethod.Id);
+    }
+
+    [Fact]
     public async Task MapAction_ExplicitRouteParamWithInvalidName_SimpleReturn()
     {
         var source = $$"""app.MapGet("/{routeValue}", ([FromRoute(Name = "invalidName" )] string parameterName) => parameterName);""";
