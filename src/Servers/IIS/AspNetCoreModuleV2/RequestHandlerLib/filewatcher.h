@@ -52,6 +52,43 @@ public:
 
     HRESULT HandleChangeCompletion(_In_ DWORD bytesTransferred);
 
+#if defined(ANCM_TESTING)
+    HRESULT TEST_SetNotificationBuffer(
+        _In_ PCWSTR pszFileNameToMonitor,
+        _In_ PCWSTR pszNotificationFileName,
+        _In_ AppOfflineTrackingApplication* pApplication)
+    {
+        if (pszFileNameToMonitor == nullptr || pszNotificationFileName == nullptr || pApplication == nullptr)
+        {
+            return E_INVALIDARG;
+        }
+
+        _pApplication = ReferenceApplication(pApplication);
+
+        HRESULT hr = _strFileName.Copy(pszFileNameToMonitor);
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+
+        const DWORD fileNameLength = static_cast<DWORD>(wcslen(pszNotificationFileName) * sizeof(WCHAR));
+        const DWORD requiredSize = FIELD_OFFSET(FILE_NOTIFY_INFORMATION, FileName) + fileNameLength;
+        if (!_buffDirectoryChanges.Resize(requiredSize))
+        {
+            return HRESULT_FROM_WIN32(GetLastError());
+        }
+
+        auto pNotificationInfo = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(_buffDirectoryChanges.QueryPtr());
+        memset(pNotificationInfo, 0, requiredSize);
+        pNotificationInfo->NextEntryOffset = 0;
+        pNotificationInfo->Action = FILE_ACTION_MODIFIED;
+        pNotificationInfo->FileNameLength = fileNameLength;
+        memcpy(pNotificationInfo->FileName, pszNotificationFileName, fileNameLength);
+
+        return S_OK;
+    }
+#endif
+
     HRESULT Monitor();
     void StopMonitor();
 
