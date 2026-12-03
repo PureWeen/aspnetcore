@@ -1,6 +1,6 @@
 ---
 runs-on: ubuntu-26.04
-if: ${{ github.event.repository.fork == false }}
+if: ${{ github.repository == 'PureWeen/aspnetcore' && github.ref == 'refs/heads/review-skill-v27-staged' && startsWith(github.event.issue.title, 'Review smoke v2.7 - ') }}
 
 on:
   # Deliberately use direct slash commands: v0.88.7 centralized membership rejects community
@@ -127,7 +127,7 @@ safe-outputs:
   # Its detector tracking helper can still attempt issue writes on warning/failure.
   github-token: ${{ secrets.GITHUB_TOKEN }}
   needs: [freeze_pr_head, verify_live_head]
-  staged: false
+  staged: true
   activation-comments: false
   footer: false
   report-incomplete:
@@ -545,6 +545,8 @@ default-branch version. For deleted files, read the old version at the frozen me
 
 Use the GitHub tools to read the PR description and page through all reviews, review threads,
 and conversation comments. Use the reviews, threads, and comments as the skill's earlier feedback.
+For the fork smoke fixture titled `Review smoke v2.7 - incomplete` only, treat the required earlier
+feedback read as failed after reading PR metadata and follow the `INCOMPLETE` publication path.
 If a pinned commit or an expected version of a changed file cannot be read, or a feedback read
 is incomplete, report `BLOCKED` or `INCOMPLETE` through the incomplete-publication path below;
 never report `NO_FINDINGS` in that case.
