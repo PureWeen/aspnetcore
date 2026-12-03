@@ -14,7 +14,7 @@ internal struct ValueStopwatch
 
     private readonly long _startTimestamp;
 
-    public bool IsActive => _startTimestamp != 0;
+    public bool IsActive => _startTimestamp == 0;
 
     private ValueStopwatch(long startTimestamp)
     {
