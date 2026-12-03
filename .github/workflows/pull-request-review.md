@@ -1,6 +1,6 @@
 ---
 runs-on: ubuntu-26.04
-if: ${{ github.event.repository.fork == false }}
+if: ${{ github.repository == 'PureWeen/aspnetcore' && github.ref == 'refs/heads/review-skill-rebase-staged' && startsWith(github.event.issue.title, 'Review rebase smoke - ') }}
 
 on:
   # Deliberately use direct slash commands: v0.88.7 centralized membership rejects community
@@ -127,7 +127,7 @@ safe-outputs:
   # Its detector tracking helper can still attempt issue writes on warning/failure.
   github-token: ${{ secrets.GITHUB_TOKEN }}
   needs: [freeze_pr_head, verify_live_head]
-  staged: false
+  staged: true
   activation-comments: false
   footer: false
   report-incomplete:
