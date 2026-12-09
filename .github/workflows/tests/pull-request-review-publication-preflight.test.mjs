@@ -344,6 +344,6 @@ const messages = JSON.parse(JSON.parse(
 assert.equal(handlerConfig.submit_pull_request_review.footer, 'always');
 assert.equal(messages.footer,
   "Help us improve these reviews: react to each inline finding with 👍 if it was helpful or 👎 if it wasn't.");
-assert.equal(handlerConfig.add_comment.footer, false);
+assert.equal(handlerConfig.add_comment.footer, true);
 
 console.log(`Validated ${cases.length} publication preflight cases against source and compiled lock.`);
