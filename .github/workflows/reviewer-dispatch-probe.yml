@@ -1,0 +1,63 @@
+name: Fork reviewer dispatch transport probe
+run-name: Fork reviewer transport ${{ inputs.pr_number || 'dispatcher' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        type: string
+      expected_head_sha:
+        type: string
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: github.repository == 'PureWeen/aspnetcore' && github.ref == 'refs/heads/agentic-workflows' && github.actor == 'PureWeen' && !inputs.pr_number
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: [176, 177]
+    steps:
+      - name: Dispatch fixed fixture as the Actions bot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ matrix.pr }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+          head="$(jq -er --arg repo "$GITHUB_REPOSITORY" \
+            'select(.state == "open" and .base.repo.full_name == $repo) | .head.sha | select(test("^[0-9a-f]{40}$"))' <<< "$pr")"
+          echo "Dispatching PR #$PR_NUMBER at $head"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/reviewer-dispatch-probe.yml/dispatches" \
+            -f "ref=$GITHUB_REF_NAME" -f "inputs[pr_number]=$PR_NUMBER" -f "inputs[expected_head_sha]=$head"
+
+  verify:
+    if: github.repository == 'PureWeen/aspnetcore' && github.ref == 'refs/heads/agentic-workflows' && github.actor == 'github-actions[bot]' && (inputs.pr_number == '176' || inputs.pr_number == '177')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the bot event and pins without checking out PR files
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" == 176 || "$PR_NUMBER" == 177 ]]
+          [[ "$EXPECTED_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          echo "Accepted $GITHUB_EVENT_NAME from $GITHUB_ACTOR on $GITHUB_SHA"
+          git init --quiet .
+          git remote add origin https://github.com/PureWeen/aspnetcore.git
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA" "refs/pull/$PR_NUMBER/head:refs/review/head"
+          git -c core.hooksPath=/dev/null checkout --detach "$GITHUB_SHA"
+          actual="$(git rev-parse --verify 'refs/review/head^{commit}')"
+          test "$actual" = "$EXPECTED_HEAD_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Verified PR #$PR_NUMBER head $actual; trusted worktree remains at $GITHUB_SHA."
