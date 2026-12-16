@@ -14,7 +14,7 @@ param(
 
     [int]$CollectionExitCode = 0,
 
-    [ValidateSet("blazor", "repository-wide")]
+    [ValidateSet("blazor", "signalr", "kestrel", "repository-wide")]
     [string]$Scope = "blazor",
 
     [string]$ExpectedRepository = "dotnet/aspnetcore",
@@ -28,28 +28,7 @@ param(
 $ErrorActionPreference = "Stop"
 Import-Module -Scope Local -Force (Join-Path $PSScriptRoot "PRAttentionPulseContract.psm1")
 $pulseSchemaVersion = "1.0.0"
-$scopeContract = if ([string]::Equals($Scope, "blazor", [StringComparison]::Ordinal))
-{
-    @{
-        Name = "blazor"
-        Description = "Blazor and Components pull requests"
-        Coverage = "labels-and-paths"
-        Selection = "(labels any of [area-blazor, feature-blazor-*, Blazor ♥ *] OR paths any of [src/Components/**])"
-        AllRepositoryPullRequests = $false
-        ScopeMatches = @("label-only", "path-only", "label-and-path")
-    }
-}
-else
-{
-    @{
-        Name = "adhoc"
-        Description = "Ad hoc pull-request scope"
-        Coverage = "all-repo"
-        Selection = "(all open pull requests)"
-        AllRepositoryPullRequests = $true
-        ScopeMatches = @("all-repo")
-    }
-}
+$scopeContract = Get-PulseAreaContract -Id $Scope
 
 function Throw-ContractError
 {
@@ -228,7 +207,7 @@ function ConvertTo-SafeDisplayText
     $text = [regex]::Replace($text, "(?i)\b[A-Za-z][A-Za-z0-9+.-]*://\S+|\bwww\.\S+", "[link removed]")
     $text = [regex]::Replace($text, "(?i)(?<![\w.-])(?:[A-Z0-9-]+\.)+[A-Z]{2,}(?::[0-9]+)?(?:[/#?]\S*)?", "[link removed]")
     $text = [regex]::Replace($text, "(?i)\bGH-([0-9]+)\b", "GH number `$1")
-    $text = [regex]::Replace($text, "(?i)(?<![0-9A-Z])(?=[0-9A-F]{7,40}(?![0-9A-Z]))(?=[0-9A-F]{0,39}[A-F])(?=[0-9A-F]{0,39}[0-9])[0-9A-F]{7,40}(?![0-9A-Z])", "[reference removed]")
+    $text = Remove-PulseCommitReference -Text $text
     $text = [regex]::Replace($text, "[\u0000-\u001F\u007F]+", " ")
     $text = [regex]::Replace($text, "\s+", " ").Trim()
     $text = $text.Replace([char]96, [char]39)
@@ -241,6 +220,7 @@ function ConvertTo-SafeDisplayText
     $text = $text.Replace("*", "").Replace("_", "-").Replace("~", "")
     $text = $text.Replace("&", "and")
     $text = [regex]::Replace($text, "\s+", " ").Trim()
+    $text = Remove-PulseCommitReference -Text $text
 
     if (-not $AllowEmpty -and [string]::IsNullOrWhiteSpace($text))
     {
@@ -252,6 +232,7 @@ function ConvertTo-SafeDisplayText
         $text = $text.Substring(0, $MaximumLength - 3).TrimEnd() + "..."
     }
 
+    $text = Remove-PulseCommitReference -Text $text -Replacement "..."
     return $text
 }
 
@@ -263,6 +244,11 @@ function ConvertTo-SafeAuthor
     if ($author -notmatch "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
     {
         Throw-ContractError "invalid-contract"
+    }
+
+    if ((Remove-PulseCommitReference -Text $author) -cne $author)
+    {
+        return "redacted-author"
     }
 
     return $author
@@ -530,6 +516,62 @@ function ConvertTo-SanitizedCensus
         unresolvedMergeable = Get-RequiredInteger -Object $Census -Name "unresolvedMergeable"
         byBucket = $byBucket
     }
+}
+
+function Add-SanitizedQuickWins
+{
+    param([object]$Raw, [object[]]$Items, [System.Collections.IDictionary]$Views)
+
+    if (-not $Raw.PSObject.Properties["quickWins"])
+    {
+        return
+    }
+
+    $quickWins = Get-RequiredProperty -Object $Raw -Name "quickWins"
+    $threshold = Get-RequiredInteger -Object $quickWins -Name "maxChangedFiles" -Minimum 1
+    $byNumber = @{}
+    foreach ($item in $Items)
+    {
+        $byNumber[[int]$item.number] = $item
+    }
+
+    $sanitized = @(
+        foreach ($candidate in (Get-RequiredArray -Object $quickWins -Name "items" -MaximumCount 5))
+        {
+            $number = Get-RequiredInteger -Object $candidate -Name "number" -Minimum 1
+            $item = $byNumber[$number]
+            $bucket = Get-RequiredString -Object $item -Name "bucket"
+            $discussion = Get-RequiredProperty -Object $item -Name "discussionAssessment"
+            if ($bucket -cnotin @("ReviewNow", "ReadyToMerge") -or
+                ($bucket -ceq "ReadyToMerge" -and (Get-RequiredString -Object $item -Name "mergeEligibility") -cne "eligible") -or
+                (Get-RequiredString -Object $discussion -Name "state") -cne "clear" -or
+                -not (Get-RequiredBoolean -Object $discussion -Name "complete") -or
+                (Get-RequiredArray -Object $item -Name "digestExclusionReasons" -MaximumCount 20).Count -ne 0 -or
+                (Get-RequiredArray -Object $item -Name "blockers" -MaximumCount 20).Count -ne 0)
+            {
+                Throw-ContractError "invalid-contract"
+            }
+
+            $changedFiles = Get-RequiredInteger -Object $item -Name "changedFiles" -Minimum 1
+            if ($changedFiles -gt $threshold)
+            {
+                Throw-ContractError "invalid-contract"
+            }
+            if ($changedFiles -le 5)
+            {
+                [ordered]@{
+                    number = $number
+                    title = ConvertTo-SafeDisplayText -Value (Get-RequiredString -Object $item -Name "title") -MaximumLength 120
+                    bucket = $bucket
+                    changedFiles = $changedFiles
+                    testLinesChanged = Get-RequiredInteger -Object $item -Name "testLinesChanged"
+                    nonTestLinesChanged = Get-RequiredInteger -Object $item -Name "nonTestLinesChanged"
+                }
+            }
+        }
+    )
+    $Views["quickWins"] = @($sanitized | Select-Object -First 3)
+    Assert-PulseQuickWins -Views ([pscustomobject]$Views) -Required
 }
 
 function ConvertTo-SanitizedResult
@@ -862,6 +904,15 @@ function ConvertTo-SanitizedResult
         -MaximumCount 20 `
         -MaximumLength 500
 
+    $views = [ordered]@{
+        reviewNow = @($reviewNow)
+        verifyDiscussionBeforeReview = @($verifyDiscussion)
+        needsRescue = @($needsRescue)
+        readyToMerge = @($readyToMerge)
+        verifyDiscussionBeforeMerge = @($verifyMerge)
+    }
+    Add-SanitizedQuickWins -Raw $Raw -Items $items -Views $views
+
     return [ordered]@{
         schemaVersion = $pulseSchemaVersion
         scope = $Scope
@@ -900,13 +951,7 @@ function ConvertTo-SanitizedResult
             caps = $caps
             warnings = $warnings
         }
-        views = [ordered]@{
-            reviewNow = @($reviewNow)
-            verifyDiscussionBeforeReview = @($verifyDiscussion)
-            needsRescue = @($needsRescue)
-            readyToMerge = @($readyToMerge)
-            verifyDiscussionBeforeMerge = @($verifyMerge)
-        }
+        views = $views
     }
 }
 

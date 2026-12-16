@@ -968,13 +968,45 @@ try
         }
     }
 
-    foreach ($version in @("1.0.0", "3.0.0"))
+    foreach ($version in @("1.0.0", "4.0.0"))
     {
         Invoke-RetrievalCase "unsupported combined schema $version" {
             $pulse = New-RetrievalPulse
             $pulse.schemaVersion = $version
             $fixture = New-RetrievalFixture -Pulse $pulse
             Assert-Throws { Invoke-RetrievalFixture $fixture } "Unsupported schema must not become empty results." "Unsupported combined snapshot schema"
+        }
+    }
+
+    foreach ($missingQuickWins in @($false, $true))
+    {
+        Invoke-RetrievalCase "v3 four-area snapshot validates Quick Wins availability (missing: $missingQuickWins)" {
+            $pulse = New-RetrievalPulse
+            $pulse.schemaVersion = "3.0.0"
+            $signalr = $pulse.areas[0] | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+            $signalr.id = "signalr"
+            $signalr.label = "SignalR"
+            $kestrel = $signalr | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+            $kestrel.id = "kestrel"
+            $kestrel.label = "Kestrel"
+            $pulse.areas = @($pulse.areas[0], $signalr, $kestrel, $pulse.areas[1])
+            foreach ($area in $pulse.areas)
+            {
+                if (-not ($missingQuickWins -and $area.id -ceq "kestrel"))
+                {
+                    $area.views | Add-Member -NotePropertyName "quickWins" -NotePropertyValue @()
+                }
+            }
+            $fixture = New-RetrievalFixture -Pulse $pulse
+            if ($missingQuickWins)
+            {
+                Assert-Throws { Invoke-RetrievalFixture $fixture } "Missing Quick Wins must not be accepted in v3." "Missing or invalid snapshot view 'quickWins'."
+            }
+            else
+            {
+                $actual = Invoke-RetrievalFixture $fixture
+                Assert-True (($actual.areas.id -join ",") -ceq "blazor,signalr,kestrel,repository-wide") "The v3 consumer must retain all areas in publication order."
+            }
         }
     }
 

@@ -31,7 +31,7 @@ explicitly says the JSON is not embedded, and the artifact becomes the sole
 source of the exact bytes for that snapshot, exactly as before this embedding
 capability existed.
 
-There is no additional exported context file or new JSON schema. Private
+There is no additional exported context file. Private
 preparation/validation context is an implementation detail, not a consumer
 dependency. The uploader does not explicitly overwrite earlier evidence
 (`overwrite: false`, including the action's default). This does **not** guarantee
@@ -39,19 +39,23 @@ that GitHub retains earlier-attempt artifacts after an all-job rerun.
 
 ## JSON envelope and scope
 
-The exported root has `schemaVersion: "2.0.0"`, `status`, and an ordered `areas`
-array with exactly these two entries:
+The exported root has `schemaVersion: "3.0.0"`, `status`, and an ordered `areas`
+array with exactly these four entries:
 
 | Index | `id` | `label` | `openByDefault` | Complete area's resolved filter |
 | --- | --- | --- | --- | --- |
 | 0 | `blazor` | `Blazor` | `false` | `name: "blazor"`, `coverage: "labels-and-paths"`, `allRepositoryPullRequests: false` |
-| 1 | `repository-wide` | `Repository-wide` | `false` | `name: "adhoc"`, `coverage: "all-repo"`, `allRepositoryPullRequests: true` |
+| 1 | `signalr` | `SignalR` | `false` | `name: "signalr"`, `coverage: "labels-and-paths"`, `allRepositoryPullRequests: false` |
+| 2 | `kestrel` | `Kestrel` | `false` | `name: "kestrel"`, `coverage: "labels-and-paths"`, `allRepositoryPullRequests: false` |
+| 3 | `repository-wide` | `Repository-wide` | `false` | `name: "adhoc"`, `coverage: "all-repo"`, `allRepositoryPullRequests: true` |
 
-Blazor selects the union of the maintained Blazor labels and Components paths.
+A legacy `2.0.0` snapshot has only `blazor` and `repository-wide`, in that order.
+It need not contain Quick Wins. Missing legacy coverage is not an empty view.
+The three product areas use the queue's maintained label/path presets.
 A path-only match must meet the producer's minimum changed-file share; incidental
 path matches are counted separately. The repository-wide query covers all open
 PRs. These are **overlapping, independently collected scopes**, not disjoint
-partitions or simultaneous queries. A PR can appear in both areas with different
+partitions or simultaneous queries. A PR can appear in multiple areas with different
 rank or evidence. Do not sum their census counts, deduplicate away one area's
 assessment, or infer a cross-area ranking.
 
@@ -60,13 +64,12 @@ Each area has `id`, `label`, `openByDefault`, `status`, `attemptedAt`,
 
 | Area status | Meaning and fields |
 | --- | --- |
-| `complete` | `candidateCountsAvailable: true`; `source.schemaVersion: "1.0.0"`; all five `views` arrays exist, possibly empty. The open-PR inventory query was complete, not necessarily the discussion evidence. |
+| `complete` | `candidateCountsAvailable: true`; `source.schemaVersion: "1.0.0"`; all six `views` arrays exist in `3.0.0`, possibly empty. The open-PR inventory query was complete, not necessarily the discussion evidence. |
 | `unavailable` | `candidateCountsAvailable: false`; `errorCategory` explains the failure; `source` contains `repository: "dotnet/aspnetcore"`. **No `views`, census, caps, or candidate counts are supplied.** Do not manufacture them as zeros. |
 
-Root `status` is `complete` when both areas are complete, `partial` when exactly
-one is complete, and `unavailable` when neither is complete. In a partial result,
-either Blazor or repository-wide can be unavailable; preserve the other area's
-data and report the missing area explicitly.
+Root `status` is `complete` when all areas are complete, `unavailable` when
+none is complete, and `partial` otherwise. In a partial result, preserve the
+available areas and report missing areas explicitly.
 
 `errorCategory` currently includes `collection-failed`,
 `collection-output-missing`, `malformed-json`, `incompatible-schema`,
@@ -82,7 +85,7 @@ nonzero inventory out of the display.
 | Field in `source` | Meaning |
 | --- | --- |
 | `repository`, `schemaVersion` | Fixed upstream repository and the underlying queue contract (`1.0.0`), not the combined envelope's version. |
-| `generatedAt` | That area's producer snapshot time, normalized to UTC. It is not the completion time of both queries or publication time. |
+| `generatedAt` | That area's producer snapshot time, normalized to UTC. It is not the completion time of all queries or publication time. |
 | `query` | `openPullRequestCount`, `returnedPullRequestCount`, and `complete: true`. The two counts agree for accepted inventory. |
 | `filter` | `name`, `description`, `coverage`, `selection`, `allRepositoryPullRequests`; the resolved scope, not a request to run another query. |
 | `census` | `openPullRequests`, `matched`, `labelOnly`, `pathOnly`, `labelAndPath`, `incidentalPathExcluded`, `unresolvedMergeable`, and `byBucket`. |
@@ -125,8 +128,11 @@ age, title, or array order in some other source.
 | `needsRescue` | `NeedsRescue` | Ownership/triage/close-or-revive work, capped by `caps.needsRescue`; do not promote these to ordinary review. |
 | `readyToMerge` | `ReadyToMerge` | Only `mergeEligibility: "eligible"` candidates, capped by `caps.readyToMerge`. |
 | `verifyDiscussionBeforeMerge` | `ReadyToMerge` | `verification-needed` or `not-assessed` candidates, capped independently by `mergeDiscussion.verificationLimit`. Not a merge recommendation or proof of an author blocker. |
+| `quickWins` | `ReviewNow` or `ReadyToMerge` | Up to three non-draft, unblocked, discussion-cleared candidates with complete diff sizes and 1–5 changed files. Ordered by changed files, non-test lines added plus deleted, then PR number, all ascending. May repeat a PR from another view without changing that view's order. |
 
-Every displayed item contains:
+Quick Wins items contain only `number`, sanitized `title`, `bucket`,
+`changedFiles`, `testLinesChanged`, and `nonTestLinesChanged`. They contain no
+file paths or raw diff text. Other displayed items contain:
 
 - `number`: positive PR number in `dotnet/aspnetcore`; construct its link as
   `https://github.com/dotnet/aspnetcore/pull/<number>`.
@@ -137,14 +143,16 @@ Every displayed item contains:
 - `blockers`: ordered sanitized display strings, possibly empty. Uncertainty in
   discussion is not automatically an author blocker.
 - `ageDays`, `idleDays`: nonnegative integer ages at collection.
-- `scopeMatch`: `label-only`, `path-only`, or `label-and-path` in Blazor;
+- `scopeMatch`: `label-only`, `path-only`, or `label-and-path` in product areas;
   `all-repo` in repository-wide.
 
 Titles are **sanitized display data, not lossless originals**. Normalization,
 character replacement, removal of links/references, whitespace collapse, and
 length limits can change them. Do not use titles as PR identity or executable
-content. PR number and repository identify a PR. Other display strings also
-have bounded sanitization; the snapshot is not a raw GitHub response.
+content. PR number and repository identify a PR. Commit-like tokens are
+removed from display text even if produced by cleanup or truncation; a
+commit-like author login is displayed as `redacted-author`. Other display
+strings also have bounded sanitization; the snapshot is not a raw GitHub response.
 
 The verification-before-review view and both merge views include
 `discussionAssessment`:
@@ -195,7 +203,7 @@ parsing of `attemptedAt` for snapshot identity or freshness. Use the exact
 published snapshot tuple for identity and the explicit UTC source/snapshot
 times for their respective timing meanings.
 
-Validate the combined schema `2.0.0` and each complete area's source schema
+Validate combined schema `3.0.0` (or legacy `2.0.0`) and each complete area's source schema
 `1.0.0`. Tolerate compatible additive fields within supported schemas, retaining
 known fields and their meanings. Unsupported versions, malformed JSON, missing
 required fields, or inconsistent statuses are explicit errors, **never empty
@@ -234,7 +242,7 @@ JSON SHA-256: `<64 lower-case hex hash of exact file bytes>`.
 <summary>Snapshot JSON (exact sanitized bytes)</summary>
 
 ```json
-{"schemaVersion":"2.0.0", ...}
+{"schemaVersion":"3.0.0", ...}
 ```
 
 </details>
@@ -611,18 +619,28 @@ function Get-PublishedPulseSnapshot
     {
         throw "Invalid snapshot envelope."
     }
-    if ($pulse.schemaVersion -cne "2.0.0")
+    $viewNames = @("reviewNow", "verifyDiscussionBeforeReview", "needsRescue", "readyToMerge", "verifyDiscussionBeforeMerge")
+    if ($pulse.schemaVersion -ceq "3.0.0")
+    {
+        $areaIds = @("blazor", "signalr", "kestrel", "repository-wide")
+        $labels = @("Blazor", "SignalR", "Kestrel", "Repository-wide")
+        $viewNames += "quickWins"
+    }
+    elseif ($pulse.schemaVersion -ceq "2.0.0")
+    {
+        $areaIds = @("blazor", "repository-wide")
+        $labels = @("Blazor", "Repository-wide")
+    }
+    else
     {
         throw "Unsupported combined snapshot schema."
     }
-    if ($pulse.areas -isnot [array] -or $pulse.areas.Count -ne 2)
+    if ($pulse.areas -isnot [array] -or $pulse.areas.Count -ne $areaIds.Count)
     {
         throw "Invalid snapshot areas."
     }
     $completeCount = 0
-    $areaIds = @("blazor", "repository-wide")
-    $labels = @("Blazor", "Repository-wide")
-    for ($index = 0; $index -lt 2; $index++)
+    for ($index = 0; $index -lt $areaIds.Count; $index++)
     {
         $area = $pulse.areas[$index]
         if ($area.id -cne $areaIds[$index] -or $area.label -cne $labels[$index] -or
@@ -653,7 +671,7 @@ function Get-PublishedPulseSnapshot
         {
             throw "Invalid complete-area inventory contract."
         }
-        foreach ($view in @("reviewNow", "verifyDiscussionBeforeReview", "needsRescue", "readyToMerge", "verifyDiscussionBeforeMerge"))
+        foreach ($view in $viewNames)
         {
             if ($area.views.$view -isnot [array])
             {
@@ -661,7 +679,7 @@ function Get-PublishedPulseSnapshot
             }
         }
     }
-    $expectedStatus = @("unavailable", "partial", "complete")[$completeCount]
+    $expectedStatus = if ($completeCount -eq 0) { "unavailable" } elseif ($completeCount -eq $areaIds.Count) { "complete" } else { "partial" }
     if ($pulse.status -cne $expectedStatus)
     {
         throw "Snapshot status does not match its areas."

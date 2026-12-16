@@ -2,6 +2,61 @@ Set-StrictMode -Version Latest
 
 # Hard ceiling for the canonical issue body, reserving space for the gh-aw publication suffix.
 $script:PulseMaxBodyLength = 64000
+$script:PulseCommitReferencePattern = '(?i)(?<![0-9A-Z])(?=[0-9A-F]{7,40}(?![0-9A-Z]))(?=[0-9A-F]{0,39}[A-F])(?=[0-9A-F]{0,39}[0-9])[0-9A-F]{7,40}(?![0-9A-Z])'
+
+function Remove-PulseCommitReference
+{
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text, [string]$Replacement = "(reference removed)")
+
+    return [regex]::Replace($Text, $script:PulseCommitReferencePattern, $Replacement)
+}
+
+function Get-PulseAreaContract
+{
+    param([Parameter(Mandatory)][string]$Id)
+
+    $labels = $null
+    switch -CaseSensitive ($Id)
+    {
+        "blazor" {
+            $label = "Blazor"
+            $description = "Blazor and Components pull requests"
+            $labels = "area-blazor, feature-blazor-*, Blazor ♥ *"
+            $path = "src/Components/**"
+        }
+        "signalr" {
+            $label = "SignalR"
+            $description = "SignalR pull requests"
+            $labels = "area-signalr, feature-client-net, feature-client-javascript, feature-client-c++, feature-client-java"
+            $path = "src/SignalR/**"
+        }
+        "kestrel" {
+            $label = "Kestrel"
+            $description = "Kestrel pull requests"
+            $labels = "feature-kestrel"
+            $path = "src/Servers/Kestrel/**"
+        }
+        "repository-wide" {
+            $label = "Repository-wide"
+            $description = "Ad hoc pull-request scope"
+        }
+        default { throw "Unsupported Pulse area '$Id'." }
+    }
+
+    if ($null -eq $labels)
+    {
+        return @{
+            Label = $label; Name = "adhoc"; Description = $description; Coverage = "all-repo"
+            Selection = "(all open pull requests)"; AllRepositoryPullRequests = $true; ScopeMatches = @("all-repo")
+        }
+    }
+
+    return @{
+        Label = $label; Name = $Id; Description = $description; Coverage = "labels-and-paths"
+        Selection = "(labels any of [$labels] OR paths any of [$path])"; AllRepositoryPullRequests = $false
+        ScopeMatches = @("label-only", "path-only", "label-and-path")
+    }
+}
 
 function Assert-PulseSnapshotRun
 {
@@ -582,32 +637,37 @@ function Get-PulseAreas
 {
     param([Parameter(Mandatory)][object]$Pulse)
 
-    if ([string]::Equals([string]$Pulse.schemaVersion, "2.0.0", [StringComparison]::Ordinal))
+    if ([string]$Pulse.schemaVersion -cin @("2.0.0", "3.0.0"))
     {
+        $expected = if ($Pulse.schemaVersion -ceq "3.0.0") { @("blazor", "signalr", "kestrel", "repository-wide") } else { @("blazor", "repository-wide") }
         if ([string]$Pulse.status -notin @("complete", "partial", "unavailable") -or
-            @($Pulse.areas).Count -ne 2)
+            @($Pulse.areas).Count -ne $expected.Count)
         {
             throw "The combined Pulse envelope is invalid."
         }
 
         $areas = @($Pulse.areas)
-        $expected = @(
-            @{ Id = "blazor"; Label = "Blazor"; Open = $false },
-            @{ Id = "repository-wide"; Label = "Repository-wide"; Open = $false }
-        )
         for ($index = 0; $index -lt $expected.Count; $index++)
         {
-            if (-not [string]::Equals([string]$areas[$index].id, $expected[$index].Id, [StringComparison]::Ordinal) -or
-                -not [string]::Equals([string]$areas[$index].label, $expected[$index].Label, [StringComparison]::Ordinal) -or
+            if ($areas[$index].id -cne $expected[$index] -or
+                $areas[$index].label -cne (Get-PulseAreaContract -Id $expected[$index]).Label -or
                 $areas[$index].openByDefault -isnot [bool] -or
-                $areas[$index].openByDefault -ne $expected[$index].Open)
+                $areas[$index].openByDefault)
             {
                 throw "The combined Pulse area order or metadata is invalid."
+            }
+            if ($areas[$index].status -cnotin @("complete", "unavailable"))
+            {
+                throw "The combined Pulse area status is invalid."
+            }
+            if ($areas[$index].status -ceq "complete")
+            {
+                Assert-PulseQuickWins -Views $areas[$index].views -Required:($Pulse.schemaVersion -ceq "3.0.0")
             }
         }
 
         $completeCount = @($areas | Where-Object { $_.status -ceq "complete" }).Count
-        $expectedStatus = if ($completeCount -eq 2)
+        $expectedStatus = if ($completeCount -eq $expected.Count)
         {
             "complete"
         }
@@ -628,14 +688,14 @@ function Get-PulseAreas
     }
 
     if (-not [string]::Equals([string]$Pulse.schemaVersion, "1.0.0", [StringComparison]::Ordinal) -or
-        [string]$Pulse.scope -notin @("blazor", "repository-wide"))
+        [string]$Pulse.scope -cnotin @("blazor", "signalr", "kestrel", "repository-wide"))
     {
         throw "The Pulse area envelope is invalid."
     }
 
     $area = [ordered]@{
         id = [string]$Pulse.scope
-        label = if ($Pulse.scope -ceq "blazor") { "Blazor" } else { "Repository-wide" }
+        label = (Get-PulseAreaContract -Id $Pulse.scope).Label
         openByDefault = $false
         status = [string]$Pulse.status
         attemptedAt = $Pulse.attemptedAt
@@ -645,6 +705,7 @@ function Get-PulseAreas
     if ([string]::Equals([string]$Pulse.status, "complete", [StringComparison]::Ordinal))
     {
         $area["views"] = $Pulse.views
+        Assert-PulseQuickWins -Views $Pulse.views
     }
     else
     {
@@ -652,6 +713,40 @@ function Get-PulseAreas
     }
 
     return @(Resolve-PulseMergeArea -Area ([pscustomobject]$area))
+}
+
+function Assert-PulseQuickWins
+{
+    param([Parameter(Mandatory)][object]$Views, [switch]$Required)
+
+    if (-not $Views.PSObject.Properties["quickWins"] -and -not $Required)
+    {
+        return
+    }
+    if (-not $Views.PSObject.Properties["quickWins"] -or $Views.quickWins -isnot [array] -or $Views.quickWins.Count -gt 3)
+    {
+        throw "The Pulse Quick Wins view is missing or exceeds its display cap."
+    }
+
+    $seen = [Collections.Generic.HashSet[int]]::new()
+    $previous = $null
+    foreach ($item in $Views.quickWins)
+    {
+        $number = Get-PulseMergeInteger $item "number"
+        $files = Get-PulseMergeInteger $item "changedFiles"
+        $lines = Get-PulseMergeInteger $item "nonTestLinesChanged"
+        $null = Get-PulseMergeInteger $item "testLinesChanged"
+        if ($number -lt 1 -or -not $seen.Add($number) -or $files -lt 1 -or $files -gt 5 -or
+            $item.bucket -cnotin @("ReviewNow", "ReadyToMerge") -or
+            $item.title -isnot [string] -or [string]::IsNullOrWhiteSpace($item.title) -or $item.title.Length -gt 120 -or
+            ($null -ne $previous -and ($files -lt $previous.changedFiles -or
+                ($files -eq $previous.changedFiles -and ($lines -lt $previous.nonTestLinesChanged -or
+                    ($lines -eq $previous.nonTestLinesChanged -and $number -le $previous.number))))))
+        {
+            throw "The Pulse Quick Wins candidate or order is invalid."
+        }
+        $previous = $item
+    }
 }
 
 function Get-PulseAreaSummary
@@ -687,33 +782,13 @@ function Assert-PulseAreaScope
     }
 
     $filter = $Area.source.filter
-    if ([string]::Equals([string]$Area.id, "blazor", [StringComparison]::Ordinal))
+    $contract = Get-PulseAreaContract -Id $Area.id
+    if ($filter.name -cne $contract.Name -or $filter.description -cne $contract.Description -or
+        $filter.coverage -cne $contract.Coverage -or $filter.selection -cne $contract.Selection -or
+        $filter.allRepositoryPullRequests -isnot [bool] -or
+        $filter.allRepositoryPullRequests -ne $contract.AllRepositoryPullRequests)
     {
-        if (-not [string]::Equals([string]$filter.name, "blazor", [StringComparison]::Ordinal) -or
-            -not [string]::Equals([string]$filter.description, "Blazor and Components pull requests", [StringComparison]::Ordinal) -or
-            -not [string]::Equals([string]$filter.coverage, "labels-and-paths", [StringComparison]::Ordinal) -or
-            -not [string]::Equals([string]$filter.selection, "(labels any of [area-blazor, feature-blazor-*, Blazor ♥ *] OR paths any of [src/Components/**])", [StringComparison]::Ordinal) -or
-            $filter.allRepositoryPullRequests -isnot [bool] -or
-            $filter.allRepositoryPullRequests)
-        {
-            throw "The Blazor Pulse area does not use the maintained preset."
-        }
-    }
-    elseif ([string]::Equals([string]$Area.id, "repository-wide", [StringComparison]::Ordinal))
-    {
-        if (-not [string]::Equals([string]$filter.name, "adhoc", [StringComparison]::Ordinal) -or
-            -not [string]::Equals([string]$filter.description, "Ad hoc pull-request scope", [StringComparison]::Ordinal) -or
-            -not [string]::Equals([string]$filter.coverage, "all-repo", [StringComparison]::Ordinal) -or
-            -not [string]::Equals([string]$filter.selection, "(all open pull requests)", [StringComparison]::Ordinal) -or
-            $filter.allRepositoryPullRequests -isnot [bool] -or
-            -not $filter.allRepositoryPullRequests)
-        {
-            throw "The repository-wide Pulse area does not use the all-repository baseline."
-        }
-    }
-    else
-    {
-        throw "Unsupported Pulse area '$($Area.id)'."
+        throw "The '$($Area.id)' Pulse area does not use its maintained scope."
     }
 }
 
@@ -772,7 +847,15 @@ function Add-PulseArea
     $Lines.Add("> Source: ``$($source.repository)``. $($source.filter.description); coverage ``$($source.filter.coverage)``; selection $($source.filter.selection).")
     if ($null -ne $commonScope)
     {
-        $Lines.Add("> Scope match for all displayed candidates: $commonScope.")
+        $scopeLabel = if ($Area.views.PSObject.Properties["quickWins"] -and $Area.views.quickWins.Count -gt 0)
+        {
+            "all displayed candidates outside Quick Wins"
+        }
+        else
+        {
+            "all displayed candidates"
+        }
+        $Lines.Add("> Scope match for ${scopeLabel}: $commonScope.")
     }
     if (@($source.warnings).Count -gt 0)
     {
@@ -821,6 +904,28 @@ function Add-PulseArea
     $Lines.Add("Inspect the discussion before merging; these prospective candidates do not establish that feedback was addressed.")
     Add-PulseCandidateView -Lines $Lines -Items @($Area.views.verifyDiscussionBeforeMerge) -SourceTotal $mergeVerificationTotal -IncludeDiscussion -IncludeScope:$includeScope
 
+    if ($Area.views.PSObject.Properties["quickWins"])
+    {
+        Add-PulseSection -Lines $Lines -Name "Quick Wins / Low-Hanging Fruit"
+        $Lines.Add("Up to three discussion-cleared candidates with complete diff sizes and at most five changed files, smallest first.")
+        $Lines.Add("")
+        if ($Area.views.quickWins.Count -eq 0)
+        {
+            $Lines.Add("No Quick Wins met these criteria.")
+        }
+        else
+        {
+            $Lines.Add("| PR | Title | Queue | Changed files | Test lines | Non-test lines |")
+            $Lines.Add("| --- | --- | --- | --- | --- | --- |")
+            foreach ($item in $Area.views.quickWins)
+            {
+                $link = Format-PulsePullRequestLink -Number $item.number
+                $queue = if ($item.bucket -ceq "ReviewNow") { "Review now" } else { "Ready to merge" }
+                $Lines.Add("| $link | $($item.title) | $queue | $($item.changedFiles) | $($item.testLinesChanged) | $($item.nonTestLinesChanged) |")
+            }
+        }
+    }
+
     Add-PulseSection -Lines $Lines -Name "Coverage and data quality"
     $Lines.Add("- Query coverage: $($source.query.returnedPullRequestCount) of $($source.query.openPullRequestCount) open pull requests returned; complete $($source.query.complete.ToString().ToLowerInvariant()).")
     $Lines.Add("- Discussion coverage: $($source.discussion.assessedCandidateCount) of limit $($source.discussion.candidateLimit) assessed; $($source.discussion.verificationNeededCount) need verification; $($source.discussion.unassessedReviewNowCount) Review now candidates unassessed.")
@@ -855,7 +960,11 @@ function Get-PulseBodyPrefix
     $lines.Add("")
     $lines.Add("> Auto-generated by PR Attention Pulse. The next successful scheduled or manually dispatched publication replaces manual edits.")
     $lines.Add("")
-    if ($areas.Count -eq 2)
+    if ($areas.Count -eq 4)
+    {
+        $lines.Add("This report contains **Blazor**, **SignalR**, **Kestrel**, and a **Repository-wide** baseline.")
+    }
+    elseif ($areas.Count -eq 2)
     {
         $lines.Add("This initial area composition includes the maintained **Blazor** view and a **Repository-wide** baseline.")
         $lines.Add("Additional product areas will be added only after maintainers define their exact label/path queries and decide whether this report shape is useful.")
@@ -1027,6 +1136,10 @@ function Assert-PRAttentionPulseOutput
         {
             throw "The '$($area.id)' Pulse views contain duplicate displayed pull request numbers."
         }
+        if ($area.status -ceq "complete" -and $area.views.PSObject.Properties["quickWins"])
+        {
+            $expectedNumbers = @($expectedNumbers) + @($area.views.quickWins | ForEach-Object { [string]$_.number })
+        }
 
         $actualLinks = @($linkPattern.Matches($areaBody))
         $actualNumbers = @(
@@ -1068,7 +1181,7 @@ function Assert-PRAttentionPulseOutput
         "(?i)<\s*a\b",
         "(?<![\w])@[A-Za-z0-9]",
         "(?i)\bGH-[0-9]+\b",
-        "(?i)(?<![0-9A-Z])(?=[0-9A-F]{7,40}(?![0-9A-Z]))(?=[0-9A-F]{0,39}[A-F])(?=[0-9A-F]{0,39}[0-9])[0-9A-F]{7,40}(?![0-9A-Z])"))
+        $script:PulseCommitReferencePattern))
     {
         if ($withoutAllowedLinks -match $pattern)
         {
@@ -1084,3 +1197,4 @@ function Assert-PRAttentionPulseOutput
 }
 
 Export-ModuleMember -Function ConvertTo-PRAttentionPulseBody, Assert-PRAttentionPulseOutput, Assert-PulseMergeAssessment, New-PulseUnassessedMergeAssessment, Resolve-PulseMergeArea, Read-PulseSnapshotInput, New-PulseSnapshotContext, Read-PulseSnapshotContext, Assert-PulseSnapshotBinding, ConvertTo-PulseSnapshotBlock
+Export-ModuleMember -Function Get-PulseAreaContract, Assert-PulseAreaScope, Assert-PulseQuickWins, Remove-PulseCommitReference

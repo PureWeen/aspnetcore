@@ -6,6 +6,10 @@ param(
     [Parameter(Mandatory)]
     [string]$BlazorInputPath,
 
+    [string]$SignalRInputPath,
+
+    [string]$KestrelInputPath,
+
     [Parameter(Mandatory)]
     [string]$RepositoryWideInputPath,
 
@@ -24,10 +28,7 @@ function Read-PulseArea
     param(
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][string]$Id,
-        [Parameter(Mandatory)][string]$Label,
-        [Parameter(Mandatory)][bool]$OpenByDefault,
-        [Parameter(Mandatory)][string]$ExpectedFilterName,
-        [Parameter(Mandatory)][bool]$ExpectedAllRepositoryPullRequests
+        [switch]$RequireQuickWins
     )
 
     $area = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -Depth 100
@@ -42,35 +43,28 @@ function Read-PulseArea
         throw "The '$Id' Pulse area envelope is invalid."
     }
 
-    if ($complete)
-    {
-        if (-not [string]::Equals([string]$area.source.filter.name, $ExpectedFilterName, [StringComparison]::Ordinal) -or
-            $area.source.filter.allRepositoryPullRequests -isnot [bool] -or
-            $area.source.filter.allRepositoryPullRequests -ne $ExpectedAllRepositoryPullRequests)
-        {
-            throw "The '$Id' Pulse area has the wrong resolved scope."
-        }
-    }
-
     $result = [ordered]@{
         id = $Id
-        label = $Label
-        openByDefault = $OpenByDefault
+        label = (Get-PulseAreaContract -Id $Id).Label
+        openByDefault = $false
         status = [string]$area.status
         attemptedAt = [string]$area.attemptedAt
         candidateCountsAvailable = [bool]$area.candidateCountsAvailable
         source = $area.source
     }
-    if ([string]::Equals([string]$area.status, "complete", [StringComparison]::Ordinal))
+    if ($complete)
     {
         $result["views"] = $area.views
+        Assert-PulseQuickWins -Views $area.views -Required:$RequireQuickWins
     }
     else
     {
         $result["errorCategory"] = [string]$area.errorCategory
     }
 
-    return Resolve-PulseMergeArea -Area ([pscustomobject]$result)
+    $result = [pscustomobject]$result
+    Assert-PulseAreaScope -Area $result
+    return Resolve-PulseMergeArea -Area $result
 }
 
 $outputDirectory = Split-Path -Parent $OutputPath
@@ -79,25 +73,29 @@ if (-not [string]::IsNullOrWhiteSpace($outputDirectory))
     New-Item -ItemType Directory -Force $outputDirectory | Out-Null
 }
 
+$pathsByArea = [ordered]@{ blazor = $BlazorInputPath }
+$hasAdditionalAreas = $SignalRInputPath -and $KestrelInputPath
+if ([bool]$SignalRInputPath -ne [bool]$KestrelInputPath)
+{
+    throw "Supply both additional Pulse area paths, or neither for a legacy two-area envelope."
+}
+if ($hasAdditionalAreas)
+{
+    $pathsByArea["signalr"] = $SignalRInputPath
+    $pathsByArea["kestrel"] = $KestrelInputPath
+}
+$pathsByArea["repository-wide"] = $RepositoryWideInputPath
+
 try
 {
-    $blazor = Read-PulseArea `
-        -Path $BlazorInputPath `
-        -Id "blazor" `
-        -Label "Blazor" `
-        -OpenByDefault $false `
-        -ExpectedFilterName "blazor" `
-        -ExpectedAllRepositoryPullRequests $false
-    $repositoryWide = Read-PulseArea `
-        -Path $RepositoryWideInputPath `
-        -Id "repository-wide" `
-        -Label "Repository-wide" `
-        -OpenByDefault $false `
-        -ExpectedFilterName "adhoc" `
-        -ExpectedAllRepositoryPullRequests $true
-
-    $completeCount = @(@($blazor, $repositoryWide) | Where-Object { $_.status -ceq "complete" }).Count
-    $status = if ($completeCount -eq 2)
+    $areas = @(
+        foreach ($id in $pathsByArea.Keys)
+        {
+            Read-PulseArea -Path $pathsByArea[$id] -Id $id -RequireQuickWins:$hasAdditionalAreas
+        }
+    )
+    $completeCount = @($areas | Where-Object { $_.status -ceq "complete" }).Count
+    $status = if ($completeCount -eq $areas.Count)
     {
         "complete"
     }
@@ -111,9 +109,9 @@ try
     }
 
     $result = [ordered]@{
-        schemaVersion = "2.0.0"
+        schemaVersion = if ($hasAdditionalAreas) { "3.0.0" } else { "2.0.0" }
         status = $status
-        areas = @($blazor, $repositoryWide)
+        areas = $areas
     }
     $json = $result | ConvertTo-Json -Depth 30 -Compress -EscapeHandling EscapeNonAscii
     if ([Text.Encoding]::UTF8.GetByteCount($json) -gt $MaxOutputBytes)
@@ -125,6 +123,5 @@ try
 }
 finally
 {
-    Remove-Item -LiteralPath $BlazorInputPath -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $RepositoryWideInputPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath @($pathsByArea.Values) -Force -ErrorAction SilentlyContinue
 }

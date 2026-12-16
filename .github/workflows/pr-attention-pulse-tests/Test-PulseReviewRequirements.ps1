@@ -346,38 +346,14 @@ Invoke-Control "DeterministicClickableReferences" {
     Assert-True (@($actualNumbers | Select-Object -Unique).Count -eq $actualNumbers.Count) "Every displayed pull request number must appear exactly once."
 }
 
-Invoke-Control "BlazorScopeAndPresentation" {
-    $productionInvocations = @([regex]::Matches(
-        $workflow,
-        "(?m)pwsh \.github/skills/pr-attention-queue/scripts/Get-PRAttentionQueue\.ps1(?<arguments>.*?) > \.pr-attention-pulse/queue-(?<scope>[^ ]+)-raw\.json"))
-    Assert-True ($productionInvocations.Count -eq 2) "Exactly two independent production queue invocations are required."
-    $blazorArguments = ($productionInvocations[0].Groups["arguments"].Value -replace "\s+", " ").Trim()
-    $repositoryWideArguments = ($productionInvocations[1].Groups["arguments"].Value -replace "\s+", " ").Trim()
-    Assert-True ([string]::Equals(
-        $blazorArguments,
-        "-Repository dotnet/aspnetcore -Preset blazor -DisablePersonalInbox -OutputFormat Json",
-        [StringComparison]::Ordinal)) "The first producer must use the explicit Blazor preset; actual arguments: '$blazorArguments'."
-    Assert-True ([string]::Equals(
-        $repositoryWideArguments,
-        "-Repository dotnet/aspnetcore -AllRepo -DisablePersonalInbox -OutputFormat Json",
-        [StringComparison]::Ordinal)) "The second producer must use the repository-wide baseline; actual arguments: '$repositoryWideArguments'."
-    Assert-True ($productionInvocations[0].Groups["scope"].Value -ceq "blazor" -and
-        $productionInvocations[1].Groups["scope"].Value -ceq "repository-wide") "The two raw producer outputs must remain independently named and ordered."
-    foreach ($path in @(
-        "queue-blazor-raw.json",
-        "queue-repository-wide-raw.json",
-        "pulse-blazor.json",
-        "pulse-repository-wide.json"))
-    {
-        Assert-True ($workflow.Contains($path)) "The trusted workflow must explicitly handle and delete '$path'."
-    }
-
+Invoke-Control "AreaScopeAndPresentation" {
+    Assert-True ($workflow.Contains('foreach ($area in $areas)')) "Every configured scope must be collected separately."
+    Assert-True ($workflow.Contains('Test-Path -LiteralPath $rawPath')) "Check raw queue JSON was removed after each area."
+    Assert-True ($workflow.Contains('Test-Path -LiteralPath ".pr-attention-pulse/pulse-$area.json"')) "Check sanitized intermediate JSON was removed after combination."
     $combiner = Get-Content -LiteralPath $combinerPath -Raw
-    Assert-True (-not $combiner.Contains('-OpenByDefault $true')) "No Pulse area may be expanded by default."
-    Assert-True ([regex]::Matches($combiner, '(?m)^\s*-OpenByDefault \$false').Count -eq 2) "Both Pulse area envelopes must be collapsed by default."
+    Assert-True ($combiner.Contains('openByDefault = $false')) "All Pulse area envelopes must be collapsed by default."
     $contract = Get-Content -LiteralPath $contractPath -Raw
-    Assert-True ($contract.Contains("This initial area composition includes the maintained **Blazor** view and a **Repository-wide** baseline.")) "The trusted renderer must explain the two initial scopes."
-    Assert-True ($contract.Contains("Additional product areas will be added only after maintainers define their exact label/path queries")) "The trusted renderer must defer future area taxonomy and presentation decisions."
+    Assert-True ($contract.Contains("This report contains **Blazor**, **SignalR**, **Kestrel**, and a **Repository-wide** baseline.")) "The trusted renderer must explain the four scopes."
 }
 
 if ($failures.Count -gt 0)

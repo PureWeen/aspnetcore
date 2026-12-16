@@ -12,7 +12,8 @@ $previousValue = [Environment]::GetEnvironmentVariable($policyVariable, "Process
 
 try
 {
-    [Environment]::SetEnvironmentVariable($policyVariable, "gpt-5.6-sol", "Process")
+    # Use the workflow's model pins without injecting a second allowlist into its detector.
+    [Environment]::SetEnvironmentVariable($policyVariable, $null, "Process")
     $arguments = @("aw", "compile", "pr-attention-pulse", "--strict")
     if ($Validate)
     {
