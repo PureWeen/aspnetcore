@@ -1,1 +1,1 @@
-BROKEN
+FAIL_ON_PR
