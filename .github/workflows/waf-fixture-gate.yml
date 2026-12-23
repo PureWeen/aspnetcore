@@ -1,0 +1,32 @@
+name: Watch and fix fixture gate
+
+on:
+  pull_request:
+    branches: [agentic-workflows]
+    types: [opened, synchronize, labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: bi-smoke-check
+    if: github.event.pull_request.head.repo.full_name == 'PureWeen/aspnetcore' && github.event.pull_request.head.ref == 'pureween-watch-and-fix-fork-test' && (github.event.action != 'labeled' || github.event.label.name == 'waf-test-default-de11ae54')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .waf-fixture
+      - name: Read the public fixture signal and check the route
+        env:
+          PR_ACTION: ${{ github.event.action }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 https://github.com/PureWeen/aspnetcore.git refs/heads/temp/waf-test-default-de11ae54-state
+          git show FETCH_HEAD:expectation.json > "$RUNNER_TEMP/waf-expectation.json"
+          printf 'event=%s action=%s attempt=%s ref=%s head=%s signal_commit=%s\n' \
+            "$GITHUB_EVENT_NAME" "$PR_ACTION" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$PR_HEAD_SHA" "$(git rev-parse FETCH_HEAD)"
+          node .waf-fixture/check.cjs "$RUNNER_TEMP/waf-expectation.json" "$PR_ACTION" "$GITHUB_RUN_ATTEMPT" "$PR_HEAD_SHA"
