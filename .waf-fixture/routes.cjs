@@ -4,7 +4,7 @@ const routes = {
   smoke: 'north',
   amber: 'willow',
   blue: 'oak',
-  cyan: 'spruce',
+  cyan: 'fir',
   denim: 'cedar',
   elm: 'pine',
 };
