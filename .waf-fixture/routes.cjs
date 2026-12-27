@@ -6,7 +6,7 @@ const routes = {
   blue: 'oak',
   cyan: 'fir',
   denim: 'aspen',
-  elm: 'pine',
+  elm: 'beech',
 };
 
 exports.route = (key) => routes[key];
