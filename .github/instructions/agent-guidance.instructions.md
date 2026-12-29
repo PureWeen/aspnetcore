@@ -22,5 +22,5 @@ Put each rule in the narrowest applicable path-scoped guidance file.
 
 - Compare the same cases before and after with the same inputs, model, and settings; change only the candidate guidance.
   Include clean controls to catch false positives and review the actual outputs.
-- See the [code-review eval README](../../eng/skill-evals/code-review/README.md#beforeafter-guidance-experiments) for examples.
+- See the [code-review eval README](../../eng/skill-evals/code-review/README.md) for examples.
   [Skill-eval instructions](../../eng/skill-evals/AGENTS.md) are the source of truth for Vally tooling rules.
